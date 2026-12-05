@@ -312,10 +312,10 @@ class MainActivity : Activity() {
         rowIn.addView(tv("Lot", 13f, Color.LTGRAY))
         etLot = edit("lot", "0.01")
         addW(rowIn, etLot)
-        rowIn.addView(tv("SL$", 13f, Color.LTGRAY))
+        rowIn.addView(tv("SL", 13f, Color.LTGRAY))
         etSl = edit("0=ไม่ใช้", "0")
         addW(rowIn, etSl)
-        rowIn.addView(tv("TP$", 13f, Color.LTGRAY))
+        rowIn.addView(tv("TP", 13f, Color.LTGRAY))
         etTp = edit("0=ไม่ใช้", "0")
         addW(rowIn, etTp)
         root.addView(rowIn)
@@ -603,4 +603,131 @@ class MainActivity : Activity() {
         val need = price * lot * LOT_OZ / LEVERAGE
         val free = balance + floatingTotal() - marginUsed()
         if (need > free) {
-            toast("Margin ไม่พอ ต้องใช้ " + fmt(need) +
+            toast("Margin ไม่พอ ต้องใช้ " + fmt(need) + " เหลือ " + fmt(free))
+            return
+        }
+        val slD = num(etSl, 0.0)
+        val tpD = num(etTp, 0.0)
+        val sl = if (slD > 0) (if (isBuy) price - slD else price + slD) else 0.0
+        val tp = if (tpD > 0) (if (isBuy) price + tpD else price - tpD) else 0.0
+        positions.add(Position(nextId, isBuy, lot, price, sl, tp))
+        nextId++
+        refresh()
+    }
+
+    private fun closePos(p: Position, price: Double, reason: String) {
+        val profit =
+            if (p.isBuy) (price - p.openPrice) * p.lot * LOT_OZ else (p.openPrice - price) * p.lot * LOT_OZ
+        balance += profit
+        positions.remove(p)
+        closed.add(
+            0,
+            "#" + p.id + " " + (if (p.isBuy) "BUY " else "SELL ") + fmt(p.lot) + " " + reason + " " + signed(profit)
+        )
+        if (closed.size > 8) closed.removeAt(closed.size - 1)
+    }
+
+    private fun closeById(id: Int) {
+        val b = bid()
+        val a = b + spread
+        for (p in positions.toList()) {
+            if (p.id == id) closePos(p, if (p.isBuy) b else a, "ปิดเอง")
+        }
+        refresh()
+    }
+
+    private fun closeAll() {
+        val b = bid()
+        val a = b + spread
+        for (p in positions.toList()) closePos(p, if (p.isBuy) b else a, "ปิดเอง")
+        refresh()
+    }
+
+    private fun checkOrders() {
+        if (positions.isEmpty()) return
+        val b = bid()
+        val a = b + spread
+        for (p in positions.toList()) {
+            if (p.isBuy) {
+                if (p.sl > 0 && b <= p.sl) closePos(p, p.sl, "SL")
+                else if (p.tp > 0 && b >= p.tp) closePos(p, p.tp, "TP")
+            } else {
+                if (p.sl > 0 && a >= p.sl) closePos(p, p.sl, "SL")
+                else if (p.tp > 0 && a <= p.tp) closePos(p, p.tp, "TP")
+            }
+        }
+        val m = marginUsed()
+        if (m > 0) {
+            val eq = balance + floatingTotal()
+            if (eq / m * 100.0 < 50.0) {
+                for (p in positions.toList()) closePos(p, if (p.isBuy) b else a, "StopOut")
+                toast("Stop Out! margin ไม่พอ ปิดออเดอร์ทั้งหมด")
+            }
+        }
+    }
+
+    // ---------- แสดงผล ----------
+
+    private fun rebuildPositions() {
+        var sig = ""
+        for (p in positions) sig += p.id.toString() + ","
+        if (sig == posSig) return
+        posSig = sig
+        posBox.removeAllViews()
+        posTexts.clear()
+        for (p in positions) {
+            val r = row()
+            val t = tv("", 12f, Color.WHITE)
+            posTexts[p.id] = t
+            r.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val pid = p.id
+            r.addView(btn("ปิด", cGray) { closeById(pid) })
+            posBox.addView(r)
+        }
+    }
+
+    private fun refresh() {
+        if (m1.isEmpty()) return
+        val b = bid()
+        val a = b + spread
+        val now = m1[idx].t + sec.toLong()
+        tvStatus.text = srcName + "  " + SimpleDateFormat("dd MMM HH:mm:ss", Locale.US).format(Date(now * 1000L)) +
+            "  " + tfName(tf)
+        tvPrice.text = "Bid " + fmt(b) + "   Ask " + fmt(a) + "   Spread " + fmt(spread)
+        btnSell.text = "SELL\n" + fmt(b)
+        btnBuy.text = "BUY\n" + fmt(a)
+
+        val ls = ArrayList<Pair<Double, Int>>()
+        for (p in positions) {
+            ls.add(Pair(p.openPrice, if (p.isBuy) Color.parseColor("#42A5F5") else Color.parseColor("#FFA726")))
+            if (p.sl > 0) ls.add(Pair(p.sl, Color.parseColor("#FF7043")))
+            if (p.tp > 0) ls.add(Pair(p.tp, Color.parseColor("#66BB6A")))
+        }
+        chart.candles = buildCandles()
+        chart.bid = b
+        chart.ask = a
+        chart.lines = ls
+        chart.invalidate()
+
+        rebuildPositions()
+        for (p in positions) {
+            val t = posTexts[p.id]
+            if (t != null) {
+                val pl = floating(p, b, a)
+                t.text = "#" + p.id + " " + (if (p.isBuy) "BUY " else "SELL ") + fmt(p.lot) +
+                    " @" + fmt(p.openPrice) + "  P/L " + signed(pl)
+                t.setTextColor(if (pl >= 0) Color.parseColor("#66BB6A") else Color.parseColor("#EF5350"))
+            }
+        }
+
+        val fl = floatingTotal()
+        val eq = balance + fl
+        val mu = marginUsed()
+        var accText = "Balance " + fmt(balance) + "   Equity " + fmt(eq) + "\n" +
+            "Floating " + signed(fl) + "   Margin " + fmt(mu) + "   Free " + fmt(eq - mu)
+        if (mu > 0) accText += "   Level " + fmt(eq / mu * 100.0) + "%"
+        tvAcc.text = accText
+
+        tvHist.text = if (closed.isEmpty()) "" else "ประวัติ\n" + closed.joinToString("\n")
+    }
+}
